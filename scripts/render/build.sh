@@ -37,4 +37,6 @@ fi
 # VA-14 deploy marker for /health (platform/runtime/buildInfo.ts); gitignored.
 printf '{"commit":"%s","buildTime":"%s"}\n' "${RENDER_GIT_COMMIT:-unknown}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > .build-info.json
 
+node scripts/copy-postgres-ca.mjs
+
 echo "==> [render-build:${role}] done"

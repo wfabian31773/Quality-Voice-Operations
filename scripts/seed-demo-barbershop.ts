@@ -23,6 +23,7 @@
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
+import { poolOptions } from '../platform/db/postgres-ssl';
 import { formatCurrency } from '../platform/core/formatCurrency';
 import { withTenantContext } from '../platform/db';
 import { serviceAliases, type ServiceKey } from '../shared/scheduling/serviceLexicon';
@@ -402,11 +403,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const opts = parseSeedArgs(args);
   const env = process.env.APP_ENV ?? 'development';
   console.log(`[SEED] Environment: ${env}`);
-  const pool = new pg.Pool({
-    connectionString: connectionUrl(),
-    max: 1,
-    ...(env !== 'development' ? { ssl: { rejectUnauthorized: false } } : {}),
-  });
+  const pool = new pg.Pool(poolOptions(connectionUrl(), { max: 1 }, env));
   const client = await pool.connect();
   try {
     await seedDemoBarbershop(client as unknown as QueryClient, opts);

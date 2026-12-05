@@ -72,7 +72,7 @@ const worker = new SchedulerWorker({
   createElector: (hooks) =>
     new LeaderElector({
       connectionString: lockUrl,
-      ssl: (process.env.APP_ENV ?? 'development') === 'development' ? undefined : { rejectUnauthorized: false },
+      ssl: (process.env.APP_ENV ?? 'development') === 'development' ? undefined : true, // pragma: allowlist secret
       onAcquire: hooks.onAcquire,
       onLose: hooks.onLose,
     }),

@@ -1,5 +1,6 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool, type PoolClient } from 'pg';
+import { applyPostgresSsl } from './postgres-ssl';
 import { getScopedTenantId, isPrivilegedScope, runWithRestrictedScope, runWithTenantScope } from './tenantScope';
 
 export {
@@ -98,7 +99,7 @@ export function getPoolConfig(connectionString: string): ConstructorParameters<t
   };
 
   if (!isDevelopmentEnv()) {
-    config.ssl = { rejectUnauthorized: false };
+    return applyPostgresSsl(config);
   }
 
   return config;

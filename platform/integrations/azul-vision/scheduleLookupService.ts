@@ -39,13 +39,13 @@ async function getPool(): Promise<import('pg').Pool | null> {
 
   if (!poolInstance) {
     const { Pool } = await import('pg');
-    poolInstance = new Pool({
+    const { applyPostgresSsl } = await import('../../db/postgres-ssl');
+    poolInstance = new Pool(applyPostgresSsl({
       connectionString: url,
       max: 3,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
-      ssl: { rejectUnauthorized: false },
-    });
+    }));
   }
   return poolInstance;
 }

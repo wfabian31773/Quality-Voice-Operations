@@ -16,6 +16,7 @@
  * is tenantId='diagnostic', agentId='diagnostic-probe' — matching this seed.
  */
 import { Pool } from 'pg';
+import { applyPostgresSsl } from '../platform/db/postgres-ssl';
 
 // Privileged (postgres) when set: seeding writes RLS tables without a tenant context.
 const url = process.env.DATABASE_URL_PRIVILEGED || process.env.PLATFORM_DB_POOL_URL;
@@ -32,7 +33,7 @@ const SYSTEM_PROMPT = [
 ].join('\n');
 
 async function main(): Promise<void> {
-  const pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false } });
+  const pool = new Pool(applyPostgresSsl({ connectionString: url }));
   const client = await pool.connect();
   try {
     await client.query('BEGIN');

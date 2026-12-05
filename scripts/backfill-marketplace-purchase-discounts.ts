@@ -131,6 +131,7 @@
  */
 
 import { Pool, type PoolClient } from 'pg';
+import { poolOptions } from '../platform/db/postgres-ssl';
 import type Stripe from 'stripe';
 
 import {
@@ -561,7 +562,6 @@ async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const env = process.env.APP_ENV ?? 'development';
   let url: string;
-  let sslConfig: { rejectUnauthorized: boolean } | false = false;
 
   if (env === 'development') {
     url = process.env.DATABASE_URL_PRIVILEGED ?? process.env.DATABASE_URL ?? '';
@@ -581,7 +581,6 @@ async function main(): Promise<void> {
     if (!process.env.DATABASE_URL_PRIVILEGED) {
       console.warn('[BACKFILL] DATABASE_URL_PRIVILEGED is not set — using PLATFORM_DB_POOL_URL.');
     }
-    sslConfig = { rejectUnauthorized: false };
   }
 
   console.log(
@@ -601,11 +600,7 @@ async function main(): Promise<void> {
   );
   const stripe = getStripeClient();
 
-  const pool = new Pool({
-    connectionString: url,
-    max: 2,
-    ...(sslConfig ? { ssl: sslConfig } : {}),
-  });
+  const pool = new Pool(poolOptions(url, { max: 2 }, env));
   const client = await pool.connect();
   let result: RunBackfillResult;
   let alreadyStamped: number;

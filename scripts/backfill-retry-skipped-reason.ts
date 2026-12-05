@@ -17,6 +17,7 @@
  */
 
 import { Pool, type PoolClient } from 'pg';
+import { poolOptions } from '../platform/db/postgres-ssl';
 import { isPermanentSmtpError } from '../platform/email/smtpErrorClass';
 
 interface BackfillTarget {
@@ -117,7 +118,6 @@ async function main(): Promise<void> {
   const dryRun = process.argv.includes('--dry-run');
   const env = process.env.APP_ENV ?? 'development';
   let url: string;
-  let sslConfig: { rejectUnauthorized: boolean } | false = false;
 
   if (env === 'development') {
     url = process.env.DATABASE_URL_PRIVILEGED ?? process.env.DATABASE_URL ?? '';
@@ -135,16 +135,11 @@ async function main(): Promise<void> {
     if (!process.env.DATABASE_URL_PRIVILEGED) {
       console.warn('[BACKFILL] DATABASE_URL_PRIVILEGED is not set — using PLATFORM_DB_POOL_URL.');
     }
-    sslConfig = { rejectUnauthorized: false };
   }
 
   console.log(`[BACKFILL] Environment: ${env}${dryRun ? ' (DRY RUN)' : ''}`);
 
-  const pool = new Pool({
-    connectionString: url,
-    max: 2,
-    ...(sslConfig ? { ssl: sslConfig } : {}),
-  });
+  const pool = new Pool(poolOptions(url, { max: 2 }, env));
 
   const client = await pool.connect();
   const results: PerTableResult[] = [];

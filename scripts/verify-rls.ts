@@ -15,6 +15,7 @@
  * via withTenantContext() before any tenant-scoped query.
  */
 import { Pool } from 'pg';
+import { poolOptions } from '../platform/db/postgres-ssl';
 
 const TENANT_A = 'rls-test-tenant-a';
 const TENANT_B = 'rls-test-tenant-b';
@@ -27,15 +28,10 @@ async function main() {
   // (APP_ENV=development, including GitHub Actions' postgres:16 service) has
   // TLS off. Forcing ssl here fails with "The server does not support SSL
   // connections" and would skip the isolation probes. Production/staging
-  // still talk to Supabase with rejectUnauthorized: false.
+  // verify the Supabase certificate.
   const env = process.env.APP_ENV ?? 'development';
-  const sslConfig = env === 'development' ? false : { rejectUnauthorized: false };
 
-  const pool = new Pool({
-    connectionString: url,
-    max: 3,
-    ...(sslConfig ? { ssl: sslConfig } : {}),
-  });
+  const pool = new Pool(poolOptions(url, { max: 3 }, env));
   const client = await pool.connect();
   let passed = 0;
   let failed = 0;
