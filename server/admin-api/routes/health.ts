@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { pingDatabasePools } from '../../../platform/db';
+import { healthTlsBlock } from '../../../platform/db/postgres-ssl';
 import { createProbeRouter } from '../../../platform/runtime/health';
 import { resolveProcessRole } from '../../../platform/runtime/processRole';
 import { getBuildInfo } from '../../../platform/runtime/buildInfo';
@@ -26,7 +27,8 @@ router.get('/health', async (_req, res) => {
     db = 'error';
   }
 
-  const status = db === 'connected' ? 'healthy' : 'degraded';
+  const tlsBlock = healthTlsBlock();
+  const status = db === 'connected' && !tlsBlock ? 'healthy' : 'degraded';
   const { commit, buildTime, marker } = getBuildInfo();
   res.status(status === 'healthy' ? 200 : 503).json({
     status,
@@ -34,6 +36,7 @@ router.get('/health', async (_req, res) => {
     service: 'admin-api',
     version: '1.0.0',
     db,
+    ...(tlsBlock ? { dbTls: tlsBlock } : {}),
     commit,
     buildTime,
     marker,

@@ -11,9 +11,11 @@
  *             process is not draining. Otherwise 503 with reason codes
  *             (never values).
  *
- * The existing `/health` routes are unchanged.
+ * `/health` also returns 503 when production Postgres TLS is not verified.
+ * `/healthz` stays a liveness probe so a missing CA does not restart the process.
  */
 import { Router } from 'express';
+import { healthTlsBlock } from '../db/postgres-ssl';
 import type { ProcessRole } from './processRole';
 
 export type ReadinessReason =
@@ -21,6 +23,7 @@ export type ReadinessReason =
   | 'env_not_validated'
   | 'db_unreachable'
   | 'db_timeout'
+  | 'db_tls_unverified'
   | 'registries_not_loaded'
   | 'draining';
 
@@ -103,6 +106,7 @@ export function createProbeRouter(opts: ProbeOptions): Router {
     if (state.envValid === false) reasons.push('env_invalid');
     else if (state.envValid === null) reasons.push('env_not_validated');
     if (!state.registriesLoaded) reasons.push('registries_not_loaded');
+    if (healthTlsBlock()) reasons.push('db_tls_unverified');
     const draining = state.draining || (opts.isDraining?.() ?? false);
     if (draining) reasons.push('draining');
     const dbReason = await checkDb(opts.dbPing, dbTimeoutMs);

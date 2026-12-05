@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { applyPostgresSsl } from '../platform/db/postgres-ssl';
 
 async function main() {
   const url = process.env.PLATFORM_DB_POOL_URL;
@@ -9,12 +10,11 @@ async function main() {
 
   console.log('[VERIFY] Connecting to production database...');
 
-  const pool = new Pool({
+  const pool = new Pool(applyPostgresSsl({
     connectionString: url,
     max: 2,
     connectionTimeoutMillis: 10_000,
-    ssl: { rejectUnauthorized: false },
-  });
+  }));
 
   try {
     const client = await pool.connect();

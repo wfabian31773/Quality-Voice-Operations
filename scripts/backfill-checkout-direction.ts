@@ -81,6 +81,7 @@
  */
 
 import { Pool, type PoolClient } from 'pg';
+import { poolOptions } from '../platform/db/postgres-ssl';
 import {
   classifyCheckoutDirection,
   type CheckoutDirection,
@@ -338,11 +339,9 @@ async function main(): Promise<void> {
 
   const env = process.env.APP_ENV ?? 'development';
   let url: string;
-  let sslConfig: { rejectUnauthorized: boolean } | false = false;
 
   if (process.env.DATABASE_URL_PRIVILEGED) {
     url = process.env.DATABASE_URL_PRIVILEGED;
-    if (env !== 'development') sslConfig = { rejectUnauthorized: false };
   } else if (env === 'development') {
     url = process.env.DATABASE_URL ?? '';
     if (!url) {
@@ -354,7 +353,6 @@ async function main(): Promise<void> {
     if (!url) {
       throw new Error('[BACKFILL] PLATFORM_DB_POOL_URL is not set for production/staging.');
     }
-    sslConfig = { rejectUnauthorized: false };
     console.warn('[BACKFILL] DATABASE_URL_PRIVILEGED is not set — using PLATFORM_DB_POOL_URL.');
   }
 
@@ -362,11 +360,7 @@ async function main(): Promise<void> {
     `[BACKFILL] checkout-direction env=${env} batch=${batchSize}${dryRun ? ' (DRY RUN)' : ''}`,
   );
 
-  const pool = new Pool({
-    connectionString: url,
-    max: 2,
-    ...(sslConfig ? { ssl: sslConfig } : {}),
-  });
+  const pool = new Pool(poolOptions(url, { max: 2 }, env));
   const client = await pool.connect();
   let result: BackfillRunResult | null = null;
   try {

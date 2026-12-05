@@ -1,17 +1,15 @@
 import { Pool } from 'pg';
 import fs from 'fs';
 import path from 'path';
+import { poolOptions } from '../platform/db/postgres-ssl';
 import { reconcileMigrationAliases } from './migration-aliases';
 
 async function main() {
   const env = process.env.APP_ENV ?? 'development';
   let url: string;
-  let sslConfig: { rejectUnauthorized: boolean } | false = false;
 
   if (process.env.DATABASE_URL_PRIVILEGED) {
     url = process.env.DATABASE_URL_PRIVILEGED;
-    // Same SSL rule as the platform pools: Supabase outside development.
-    if (env !== 'development') sslConfig = { rejectUnauthorized: false };
   } else if (env === 'development') {
     url = process.env.DATABASE_URL ?? '';
     if (!url) {
@@ -26,7 +24,6 @@ async function main() {
     if (!url) {
       throw new Error('[MIGRATE] PLATFORM_DB_POOL_URL is not set for production/staging.');
     }
-    sslConfig = { rejectUnauthorized: false };
     console.warn(
       '[MIGRATE] DATABASE_URL_PRIVILEGED is not set — using PLATFORM_DB_POOL_URL. ' +
       'After switching the pool URL to qvo_app, migrations must use DATABASE_URL_PRIVILEGED (postgres).',
@@ -35,11 +32,7 @@ async function main() {
 
   console.log(`[MIGRATE] Environment: ${env}`);
 
-  const pool = new Pool({
-    connectionString: url,
-    max: 3,
-    ...(sslConfig ? { ssl: sslConfig } : {}),
-  });
+  const pool = new Pool(poolOptions(url, { max: 3 }, env));
 
   const client = await pool.connect();
 
