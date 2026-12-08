@@ -45,22 +45,26 @@ async function getPool(): Promise<import('pg').Pool | null> {
 
   if (!poolInstance) {
     const { Pool } = await import('pg');
-    const { applyPostgresSsl } = await import('../../db/postgres-ssl');
+    const { applyPostgresSsl, assertSchedulePoolMayOpen } = await import('../../db/postgres-ssl');
     try {
-      poolInstance = new Pool(applyPostgresSsl({
+      const config = applyPostgresSsl({
         connectionString: url,
         max: 3,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 10_000,
-      }));
+      });
+      assertSchedulePoolMayOpen(config.ssl);
+      poolInstance = new Pool(config);
     } catch (err) {
       scheduleTlsRefused = true; // pragma: allowlist secret
       const message = err instanceof Error ? err.message : 'Schedule lookup TLS failed';
-      logger.error('Schedule lookup pool was not opened', {
-        error: message.includes('postgres://') || message.includes('postgresql://')
-          ? 'Schedule lookup TLS failed'
-          : message,
-      });
+      const secret = message.includes('postgres://') || message.includes('postgresql://');
+      logger.error(
+        message.includes('was refused')
+          ? 'Schedule lookup pool was refused'
+          : 'Schedule lookup pool was not opened',
+        { error: secret ? 'Schedule lookup TLS failed' : message },
+      );
       return null;
     }
   }

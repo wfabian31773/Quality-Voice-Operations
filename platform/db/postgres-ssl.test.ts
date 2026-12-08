@@ -552,6 +552,22 @@ describe('production CA bundle', () => {
     }
   });
 
+  it('does not block startup for the optional schedule database', () => {
+    withHostedEnv('production', '', () => {
+      process.env.SUPABASE_DATABASE_URL = 'postgres://user:fixture@127.0.0.1:1/schedule';
+      vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+        throw new Error('ENOENT');
+      });
+      expect(() => assertBundledCaForProduction()).not.toThrow();
+      process.env.PLATFORM_DB_POOL_URL = 'postgres://user:fixture@127.0.0.1:1/db?sslmode=verify-full';
+      resetPostgresSslStateForTests();
+      expect(() => assertBundledCaForProduction()).not.toThrow();
+      process.env.PLATFORM_DB_POOL_URL = 'postgres://user:fixture@127.0.0.1:1/db';
+      resetPostgresSslStateForTests();
+      expect(() => assertBundledCaForProduction()).toThrow(POSTGRES_SSL_MISSING_BUNDLE_ERROR);
+    });
+  });
+
   it('does not require the bundle when the URL turns TLS off', () => {
     withHostedEnv('production', 'postgres://user:fixture@127.0.0.1:1/db?sslmode=disable', () => {
       vi.spyOn(fs, 'readFileSync').mockImplementation(() => {

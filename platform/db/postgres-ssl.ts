@@ -76,6 +76,9 @@ export const POSTGRES_TLS_INSPECT_ERROR =
 export const POSTGRES_SCHEDULE_TLS_ERROR =
   '[PLATFORM DB] ERROR: Schedule-lookup database TLS is not usable. That optional pool was not opened.';
 
+export const POSTGRES_SCHEDULE_TLS_REFUSED =
+  '[PLATFORM DB] ERROR: Schedule-lookup database TLS is off. The optional pool was refused.';
+
 const SSL_QUERY_KEYS = new Set([
   'ssl',
   'sslmode',
@@ -235,11 +238,6 @@ function platformDbUrls(env: NodeJS.ProcessEnv): string[] {
 
 function scheduleLookupDbUrl(env: NodeJS.ProcessEnv): string | null {
   return presentUrl(env.SUPABASE_DATABASE_URL);
-}
-
-function configuredDbUrls(env: NodeJS.ProcessEnv): string[] {
-  const schedule = scheduleLookupDbUrl(env);
-  return platformDbUrls(env).concat(schedule ? [schedule] : []);
 }
 
 function nodeExtraCaPems(): string[] {
@@ -472,7 +470,8 @@ function connectionTlsIntent(connectionString: string): 'off' | 'verify' | 'defa
 export function assertBundledCaForProduction(env: NodeJS.ProcessEnv = process.env): void {
   if (!isProductionApp(env)) return;
   if (bundledPems().length > 0) return;
-  const needsBundle = configuredDbUrls(env).some((url) => connectionTlsIntent(url) === 'default');
+  // The optional schedule-lookup database can only refuse its own pool.
+  const needsBundle = platformDbUrls(env).some((url) => connectionTlsIntent(url) === 'default');
   if (!needsBundle) return;
   throw new Error(POSTGRES_SSL_MISSING_BUNDLE_ERROR);
 }
@@ -600,9 +599,17 @@ function logScheduleTls(error: string): void {
   if (error !== POSTGRES_SCHEDULE_TLS_ERROR) console.error(error);
 }
 
+/** Production refuses a schedule URL whose TLS result is off. The pool is not opened. */
+export function assertSchedulePoolMayOpen(ssl: unknown): void {
+  if (isProductionApp() && ssl === false) { // pragma: allowlist secret
+    throw new Error(POSTGRES_SCHEDULE_TLS_REFUSED);
+  }
+}
+
 /**
  * TLS for the optional schedule-lookup database. A problem here does not
- * fail platform health. The pool is not opened.
+ * fail platform health. In production a TLS-off URL is reported as refused,
+ * which is the same decision the schedule pool uses before it opens.
  */
 export function scheduleLookupTlsHealth(): PostgresTlsHealth | null {
   if ((process.env.APP_ENV ?? 'development') === 'development') return null;
@@ -611,6 +618,7 @@ export function scheduleLookupTlsHealth(): PostgresTlsHealth | null {
   try {
     const cached = rememberedSsl(url);
     const ssl = cached !== undefined ? cached : applyPostgresSsl({ connectionString: url }).ssl;
+    assertSchedulePoolMayOpen(ssl);
     const health = postgresTlsHealth(ssl);
     if (health.status === 'verified') return null;
     logScheduleTls(health.error ?? POSTGRES_SCHEDULE_TLS_ERROR);
@@ -618,6 +626,9 @@ export function scheduleLookupTlsHealth(): PostgresTlsHealth | null {
   } catch (err) {
     const error = scrubTlsError(err);
     logScheduleTls(error);
+    if (error === POSTGRES_SCHEDULE_TLS_REFUSED) {
+      return { status: 'off', verification: 'off', error };
+    }
     return { status: 'unverified', verification: 'off', error };
   }
 }
