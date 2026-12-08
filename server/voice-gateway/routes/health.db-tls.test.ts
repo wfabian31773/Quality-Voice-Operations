@@ -45,4 +45,31 @@ describe('voice health reports unverified Postgres TLS', () => {
     expect(res.body.dbTls.verification).toBe('off');
     expect(JSON.stringify(res.body)).not.toMatch(/postgres:\/\//);
   });
+
+  it('does not 503 when only the optional schedule-lookup TLS file is unreadable', async () => {
+    const savedPrivileged = process.env.DATABASE_URL_PRIVILEGED;
+    const savedLeader = process.env.WORKER_LEADER_DB_URL;
+    const savedSchedule = process.env.SUPABASE_DATABASE_URL;
+    process.env.APP_ENV = 'production';
+    process.env.PLATFORM_DB_POOL_URL = 'postgres://user:fixture@127.0.0.1:1/db';
+    process.env.DATABASE_URL_PRIVILEGED = '';
+    process.env.WORKER_LEADER_DB_URL = '';
+    process.env.SUPABASE_DATABASE_URL = 'postgres://user:fixture@127.0.0.1:1/schedule?sslrootcert=/tmp/qvo-missing-schedule-ca.crt';
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await request(app()).get('/health');
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('healthy');
+      expect(res.body.scheduleDbTls.status).toBe('unverified');
+      expect(JSON.stringify(res.body)).not.toMatch(/postgres:\/\//);
+      expect(JSON.stringify(res.body)).not.toMatch(/patient/i);
+    } finally {
+      if (savedPrivileged === undefined) delete process.env.DATABASE_URL_PRIVILEGED;
+      else process.env.DATABASE_URL_PRIVILEGED = savedPrivileged;
+      if (savedLeader === undefined) delete process.env.WORKER_LEADER_DB_URL;
+      else process.env.WORKER_LEADER_DB_URL = savedLeader;
+      if (savedSchedule === undefined) delete process.env.SUPABASE_DATABASE_URL;
+      else process.env.SUPABASE_DATABASE_URL = savedSchedule;
+    }
+  });
 });

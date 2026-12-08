@@ -11,9 +11,11 @@
  *             process is not draining. Otherwise 503 with reason codes
  *             (never values).
  *
- * `/health` reports the TLS state already captured on the pools. Production
- * refuses to start when the CA bundle cannot be read, unless the URL asks
- * for verification. `/healthz` stays a liveness probe.
+ * `/health` reports the TLS state already captured on the platform pools.
+ * A TLS problem on the optional schedule-lookup database is reported there
+ * and does not make `/readyz` fail. Production refuses to start when the
+ * CA bundle cannot be read, unless the URL asks for verification.
+ * `/healthz` stays a liveness probe.
  */
 import { Router } from 'express';
 import { healthTlsBlock } from '../db/postgres-ssl';

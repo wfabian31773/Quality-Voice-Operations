@@ -73,6 +73,9 @@ export const POSTGRES_TLS_FILE_ERROR =
 export const POSTGRES_TLS_INSPECT_ERROR =
   '[PLATFORM DB] ERROR: Postgres TLS settings for the health-check connection could not be read.';
 
+export const POSTGRES_SCHEDULE_TLS_ERROR =
+  '[PLATFORM DB] ERROR: Schedule-lookup database TLS is not usable. That optional pool was not opened.';
+
 const SSL_QUERY_KEYS = new Set([
   'ssl',
   'sslmode',
@@ -127,6 +130,7 @@ const sslConfigCache = new Map<string, SslObject>();
 const liveSsl = new Map<string, unknown>();
 let loggedFallback = false; // pragma: allowlist secret
 let loggedOverride = false; // pragma: allowlist secret
+let loggedScheduleTls = false; // pragma: allowlist secret
 
 export function postgresCaSearchPaths(cwd = process.cwd()): string[] {
   const paths: string[] = [];
@@ -217,13 +221,25 @@ export function isProductionApp(env: NodeJS.ProcessEnv = process.env): boolean {
   return appEnv === 'production' || appEnv === 'staging';
 }
 
-function configuredDbUrls(env: NodeJS.ProcessEnv): string[] {
+function presentUrl(value: string | undefined): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function platformDbUrls(env: NodeJS.ProcessEnv): string[] {
   return [
     env.PLATFORM_DB_POOL_URL,
     env.DATABASE_URL_PRIVILEGED,
     env.WORKER_LEADER_DB_URL,
-    env.SUPABASE_DATABASE_URL,
-  ].filter((url): url is string => typeof url === 'string' && url !== '');
+  ].filter((url): url is string => presentUrl(url) !== null);
+}
+
+function scheduleLookupDbUrl(env: NodeJS.ProcessEnv): string | null {
+  return presentUrl(env.SUPABASE_DATABASE_URL);
+}
+
+function configuredDbUrls(env: NodeJS.ProcessEnv): string[] {
+  const schedule = scheduleLookupDbUrl(env);
+  return platformDbUrls(env).concat(schedule ? [schedule] : []);
 }
 
 function nodeExtraCaPems(): string[] {
@@ -380,18 +396,31 @@ function textField(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 }
 
+function lastQueryFlag(connectionString: string, key: string): string {
+  try {
+    const url = new URL(connectionString);
+    const values = url.searchParams.getAll(key);
+    return values.length > 0 ? values[values.length - 1] : '';
+  } catch {
+    return '';
+  }
+}
+
 /** Identity of a connection without its password, so health and the pool share one TLS snapshot. */
 function connectionIdentity(connectionString: string): string {
   try {
     const parsed = parseConnectionString(connectionString);
     const files = tlsFilePaths(connectionString);
-    const mode = typeof parsed.sslmode === 'string' ? parsed.sslmode : '';
+    const sslmode = lastQueryFlag(connectionString, 'sslmode')
+      || (typeof parsed.sslmode === 'string' ? parsed.sslmode : '');
+    const ssl = lastQueryFlag(connectionString, 'ssl');
     return [
       textField(parsed.host),
       textField(parsed.port),
       textField(parsed.database),
       textField(parsed.user),
-      mode,
+      `sslmode=${sslmode}`,
+      `ssl=${ssl}`,
       files?.sslrootcert ?? '',
       files?.sslcert ?? '',
       files?.sslkey ?? '',
@@ -404,7 +433,10 @@ function connectionIdentity(connectionString: string): string {
 function rememberedSsl(connectionString: string): unknown {
   const id = connectionIdentity(connectionString);
   if (!id || !liveSsl.has(id)) return undefined;
-  return liveSsl.get(id);
+  const cached = liveSsl.get(id);
+  // A TLS request must never reuse a snapshot that turned TLS off.
+  if (cached === false && connectionTlsIntent(connectionString) !== 'off') return undefined; // pragma: allowlist secret
+  return cached;
 }
 
 function rememberSsl(connectionString: string, ssl: unknown): void {
@@ -514,12 +546,14 @@ export function poolOptions(connectionString: string, extra: PoolConfig = {}, en
 
 /**
  * Production and staging health checks report the TLS options already
- * captured for the configured connections. They do not re-read the CA
- * files. Development does not fail, because local Postgres has no TLS.
+ * captured for the platform pools. They do not re-read the CA files.
+ * The schedule-lookup database is optional: its TLS problems are reported
+ * by scheduleLookupTlsHealth and do not fail this check. Development does
+ * not fail, because local Postgres has no TLS.
  */
 export function healthTlsBlock(): PostgresTlsHealth | null {
   if ((process.env.APP_ENV ?? 'development') === 'development') return null;
-  const urls = configuredDbUrls(process.env);
+  const urls = platformDbUrls(process.env);
   if (urls.length === 0) return null;
   for (const url of urls) {
     try {
@@ -551,11 +585,49 @@ export function urlDisablesTls(connectionString: string): boolean {
   }
 }
 
+function scrubTlsError(err: unknown): string {
+  const message = err instanceof Error ? err.message : POSTGRES_SCHEDULE_TLS_ERROR;
+  if (!message || message.includes('postgres://') || message.includes('postgresql://')) {
+    return POSTGRES_SCHEDULE_TLS_ERROR;
+  }
+  return message;
+}
+
+function logScheduleTls(error: string): void {
+  if (loggedScheduleTls) return;
+  loggedScheduleTls = true; // pragma: allowlist secret
+  console.error(POSTGRES_SCHEDULE_TLS_ERROR);
+  if (error !== POSTGRES_SCHEDULE_TLS_ERROR) console.error(error);
+}
+
+/**
+ * TLS for the optional schedule-lookup database. A problem here does not
+ * fail platform health. The pool is not opened.
+ */
+export function scheduleLookupTlsHealth(): PostgresTlsHealth | null {
+  if ((process.env.APP_ENV ?? 'development') === 'development') return null;
+  const url = scheduleLookupDbUrl(process.env);
+  if (!url) return null;
+  try {
+    const cached = rememberedSsl(url);
+    const ssl = cached !== undefined ? cached : applyPostgresSsl({ connectionString: url }).ssl;
+    const health = postgresTlsHealth(ssl);
+    if (health.status === 'verified') return null;
+    logScheduleTls(health.error ?? POSTGRES_SCHEDULE_TLS_ERROR);
+    return { ...health, error: health.error ?? POSTGRES_SCHEDULE_TLS_ERROR };
+  } catch (err) {
+    const error = scrubTlsError(err);
+    logScheduleTls(error);
+    return { status: 'unverified', verification: 'off', error };
+  }
+}
+
 export function resetPostgresSslStateForTests(): void {
   sslConfigCache.clear();
   liveSsl.clear();
   loggedFallback = false; // pragma: allowlist secret
   loggedOverride = false; // pragma: allowlist secret
+  loggedScheduleTls = false; // pragma: allowlist secret
 }
 
 if (isProductionApp() && bundledPems().length === 0) {

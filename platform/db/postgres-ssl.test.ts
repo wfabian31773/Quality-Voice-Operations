@@ -176,6 +176,18 @@ describe('pg connection-string ssl parameters', () => {
     });
   });
 
+  it('does not reuse a non-TLS snapshot when a later URL asks for TLS', () => {
+    const base = 'postgres://user:fixture@127.0.0.1:1/db';
+    for (const offFlag of ['ssl=false', 'ssl=0']) { // pragma: allowlist secret
+      resetPostgresSslStateForTests();
+      const off = applyPostgresSsl({ connectionString: `${base}?${offFlag}` });
+      expect(off.ssl).toBe(false); // pragma: allowlist secret
+      const on = applyPostgresSsl({ connectionString: `${base}?ssl=true` }); // pragma: allowlist secret
+      if (!on.ssl || typeof on.ssl !== 'object') throw new Error('expected TLS');
+      expect(on.ssl.rejectUnauthorized).toBe(true); // pragma: allowlist secret
+    }
+  });
+
   it('keeps URL client credentials and uses sslrootcert as the only trust anchor', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-client-'));
     try {

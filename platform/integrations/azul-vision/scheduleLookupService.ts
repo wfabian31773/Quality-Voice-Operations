@@ -32,20 +32,37 @@ function getSupabaseUrl(): string | null {
 }
 
 let poolInstance: import('pg').Pool | null = null;
+let scheduleTlsRefused = false; // pragma: allowlist secret
+
+export function resetScheduleLookupForTests(): void {
+  poolInstance = null;
+  scheduleTlsRefused = false; // pragma: allowlist secret
+}
 
 async function getPool(): Promise<import('pg').Pool | null> {
   const url = getSupabaseUrl();
-  if (!url) return null;
+  if (!url || scheduleTlsRefused) return null;
 
   if (!poolInstance) {
     const { Pool } = await import('pg');
     const { applyPostgresSsl } = await import('../../db/postgres-ssl');
-    poolInstance = new Pool(applyPostgresSsl({
-      connectionString: url,
-      max: 3,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000,
-    }));
+    try {
+      poolInstance = new Pool(applyPostgresSsl({
+        connectionString: url,
+        max: 3,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 10_000,
+      }));
+    } catch (err) {
+      scheduleTlsRefused = true; // pragma: allowlist secret
+      const message = err instanceof Error ? err.message : 'Schedule lookup TLS failed';
+      logger.error('Schedule lookup pool was not opened', {
+        error: message.includes('postgres://') || message.includes('postgresql://')
+          ? 'Schedule lookup TLS failed'
+          : message,
+      });
+      return null;
+    }
   }
   return poolInstance;
 }
@@ -55,7 +72,9 @@ export async function lookupPatientSchedule(
 ): Promise<string | null> {
   const pool = await getPool();
   if (!pool) {
-    logger.warn('Schedule lookup not configured — SUPABASE_DATABASE_URL missing');
+    if (!getSupabaseUrl()) {
+      logger.warn('Schedule lookup not configured — SUPABASE_DATABASE_URL missing');
+    }
     return null;
   }
 

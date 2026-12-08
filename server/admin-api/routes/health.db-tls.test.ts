@@ -8,7 +8,7 @@ vi.mock('../../../platform/db', () => ({
 }));
 
 import healthRouter from './health';
-import { healthTlsBlock, resetPostgresSslStateForTests } from '../../../platform/db/postgres-ssl';
+import { healthTlsBlock, resetPostgresSslStateForTests, scheduleLookupTlsHealth } from '../../../platform/db/postgres-ssl';
 import { __resetReadinessForTests, markEnvValidated, markRegistriesLoaded } from '../../../platform/runtime/health';
 
 function app() {
@@ -53,5 +53,40 @@ describe('admin health reports unverified Postgres TLS', () => {
     const ready = await request(app()).get('/readyz');
     expect(ready.status).toBe(503);
     expect(ready.body.reasons).toContain('db_tls_unverified');
+  });
+
+  it('does not 503 when only the optional schedule-lookup TLS file is unreadable', async () => {
+    const savedPrivileged = process.env.DATABASE_URL_PRIVILEGED;
+    const savedLeader = process.env.WORKER_LEADER_DB_URL;
+    const savedSchedule = process.env.SUPABASE_DATABASE_URL;
+    process.env.APP_ENV = 'production';
+    process.env.PLATFORM_DB_POOL_URL = 'postgres://user:fixture@127.0.0.1:1/db';
+    process.env.DATABASE_URL_PRIVILEGED = '';
+    process.env.WORKER_LEADER_DB_URL = '';
+    process.env.SUPABASE_DATABASE_URL = 'postgres://user:fixture@127.0.0.1:1/schedule?sslrootcert=/tmp/qvo-missing-schedule-ca.crt';
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(healthTlsBlock()).toBeNull();
+      expect(scheduleLookupTlsHealth()?.status).toBe('unverified');
+      markEnvValidated(true); // pragma: allowlist secret
+      markRegistriesLoaded();
+      const res = await request(app()).get('/health');
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('healthy');
+      expect(res.body.scheduleDbTls.status).toBe('unverified');
+      expect(res.body.scheduleDbTls.verification).toBe('off');
+      expect(JSON.stringify(res.body)).not.toMatch(/postgres:\/\//);
+      expect(JSON.stringify(res.body)).not.toMatch(/patient/i);
+      const ready = await request(app()).get('/readyz');
+      expect(ready.status).toBe(200);
+      expect(ready.body.reasons ?? []).not.toContain('db_tls_unverified');
+    } finally {
+      if (savedPrivileged === undefined) delete process.env.DATABASE_URL_PRIVILEGED;
+      else process.env.DATABASE_URL_PRIVILEGED = savedPrivileged;
+      if (savedLeader === undefined) delete process.env.WORKER_LEADER_DB_URL;
+      else process.env.WORKER_LEADER_DB_URL = savedLeader;
+      if (savedSchedule === undefined) delete process.env.SUPABASE_DATABASE_URL;
+      else process.env.SUPABASE_DATABASE_URL = savedSchedule;
+    }
   });
 });
