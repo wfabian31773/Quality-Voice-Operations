@@ -1,3 +1,4 @@
+import { assertProductionTls } from '../../platform/runtime/productionTlsGuard';
 import * as http from 'http';
 import app, { voiceGatewayProxy } from './app';
 import { closePlatformPool } from '../../platform/db';
@@ -54,6 +55,7 @@ if (!envResult.passed && !isProd) {
 // clear error message instead of starting in a half-configured state.
 assertProductionSecrets();
 
+assertProductionTls();
 assertBundledCaForProduction();
 
 const server = http.createServer(app);

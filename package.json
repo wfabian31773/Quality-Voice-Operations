@@ -91,6 +91,7 @@
     "test:security:rls": "vitest run tests/security/qvoAppRlsRealDb.test.ts tests/security/tenantRlsRemediationMigration.test.ts",
     "test:security:db": "vitest run --no-file-parallelism tests/security/tenantIsolation.test.ts tests/security/crossTenantEndpoints.test.ts tests/security/adminEndpointGuard.test.ts tests/security/qvoAppRlsRealDb.test.ts tests/security/tenantRlsRemediationMigration.test.ts",
     "verify:stripe-prices": "tsx scripts/verify-stripe-prices.ts",
+    "check:tls-groups": "tsx scripts/check-tls-default-groups.ts",
     "validate:env": "tsx scripts/validate-env.ts",
     "validate:env:prod": "APP_ENV=production tsx scripts/validate-env.ts --skip-db",
     "analyze": "npm --prefix client-app run analyze",
@@ -100,7 +101,7 @@
   "author": "",
   "license": "ISC",
   "engines": {
-    "node": ">=22.23.5 <23"
+    "node": ">=22.23.5 <23 || >=24.5.0"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1161.0",
