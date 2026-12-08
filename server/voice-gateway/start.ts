@@ -1,3 +1,4 @@
+import { assertProductionTls } from '../../platform/runtime/productionTlsGuard';
 import * as http from 'http';
 import app from './app';
 import { attachWebSocket } from './routes/stream';
@@ -58,6 +59,7 @@ if (twilioAdapter) {
 
 const PORT = resolveVoicePort(ROLE);
 
+assertProductionTls();
 assertBundledCaForProduction();
 
 const server = http.createServer(app);

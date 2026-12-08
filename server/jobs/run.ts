@@ -6,6 +6,7 @@
  * Runs one job from server/jobs/jobs.ts and exits non-zero if any step
  * failed (or the job name is unknown), so Render marks the run failed.
  */
+import { assertProductionTls } from '../../platform/runtime/productionTlsGuard';
 import { closePlatformPool } from '../../platform/db';
 import { assertBundledCaForProduction } from '../../platform/db/postgres-ssl';
 import { createLogger } from '../../platform/core/logger';
@@ -17,6 +18,7 @@ import { JOBS, runJob } from './jobs';
 const logger = createLogger('JOBS');
 
 async function main(): Promise<number> {
+  assertProductionTls();
   const job = process.argv[2];
   if (!job || !JOBS[job]) {
     logger.error('Unknown or missing job name', { job: job ?? null, known: Object.keys(JOBS) });

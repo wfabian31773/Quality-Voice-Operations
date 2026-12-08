@@ -1,3 +1,4 @@
+import { assertProductionTls } from '../platform/runtime/productionTlsGuard';
 import { Pool } from 'pg';
 import fs from 'fs';
 import path from 'path';
@@ -5,6 +6,7 @@ import { poolOptions } from '../platform/db/postgres-ssl';
 import { reconcileMigrationAliases } from './migration-aliases';
 
 async function main() {
+  assertProductionTls();
   const env = process.env.APP_ENV ?? 'development';
   let url: string;
 

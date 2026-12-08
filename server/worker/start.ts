@@ -8,6 +8,7 @@
  * this role, so a fresh deploy is safe in shadow mode. Daily schedulers with
  * a run-once function are never started here; `qvo-nightly` runs them.
  */
+import { assertProductionTls } from '../../platform/runtime/productionTlsGuard';
 import { closePlatformPool, getPrivilegedPool } from '../../platform/db';
 import { assertBundledCaForProduction } from '../../platform/db/postgres-ssl';
 import { createLogger } from '../../platform/core/logger';
@@ -85,6 +86,7 @@ const worker = new SchedulerWorker({
   },
 });
 
+assertProductionTls();
 assertBundledCaForProduction();
 
 worker.start().catch((err) => {
