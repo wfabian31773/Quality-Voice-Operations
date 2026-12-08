@@ -12,6 +12,14 @@
  * The Render build copies the file to build/certs/ so the production build
  * output contains it, not only the source tree. Search both places.
  *
+ * In production and staging, a missing, unreadable, or non-certificate
+ * bundle refuses the connection and refuses process start, unless the URL
+ * asks for verification. That URL keeps verification on with Node's default
+ * trust store. Outside production, a missing bundle logs once and keeps the
+ * previous unverified TLS behavior. Health reports the TLS options already
+ * captured for each connection. It does not re-read the CA files and call
+ * that the live pool.
+ *
  * node-postgres replaces a supplied `ssl` object when the connection URL
  * contains sslmode, sslrootcert, sslcert, or sslkey
  * (`Object.assign({}, config, parse(connectionString))`). applyPostgresSsl()
@@ -48,7 +56,10 @@ const parseConnectionString = require('pg-connection-string').parse as (connecti
 const BUNDLED_FILE = 'supabase-prod-ca-2021.crt';
 
 export const POSTGRES_SSL_FALLBACK_ERROR =
-  '[PLATFORM DB] ERROR: Postgres TLS certificate verification is off because the CA bundle could not be read. Connections keep the previous unverified TLS behavior.';
+  '[PLATFORM DB] ERROR: Postgres CA bundle could not be read. Certificate verification is off for this non-production process.';
+
+export const POSTGRES_SSL_MISSING_BUNDLE_ERROR =
+  '[PLATFORM DB] ERROR: Postgres CA bundle could not be read. Production will not start without it.';
 
 export const POSTGRES_SSL_OVERRIDE_WARNING =
   '[PLATFORM DB] Postgres CA file override could not be read. Using the bundled CA.';
@@ -113,6 +124,7 @@ type ParsedUrl = Record<string, unknown> & {
 };
 
 const sslConfigCache = new Map<string, SslObject>();
+const liveSsl = new Map<string, unknown>();
 let loggedFallback = false; // pragma: allowlist secret
 let loggedOverride = false; // pragma: allowlist secret
 
@@ -198,6 +210,22 @@ function bundledPems(): string[] {
   return [];
 }
 
+/** Hosted processes. Vitest stays non-production so a missing fixture does not abort the suite. */
+export function isProductionApp(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.VITEST === 'true' || env.NODE_ENV === 'test') return false; // pragma: allowlist secret
+  const appEnv = env.APP_ENV ?? 'development';
+  return appEnv === 'production' || appEnv === 'staging';
+}
+
+function configuredDbUrls(env: NodeJS.ProcessEnv): string[] {
+  return [
+    env.PLATFORM_DB_POOL_URL,
+    env.DATABASE_URL_PRIVILEGED,
+    env.WORKER_LEADER_DB_URL,
+    env.SUPABASE_DATABASE_URL,
+  ].filter((url): url is string => typeof url === 'string' && url !== '');
+}
+
 function nodeExtraCaPems(): string[] {
   const file = typeof process.env.NODE_EXTRA_CA_CERTS === 'string'
     ? process.env.NODE_EXTRA_CA_CERTS.trim()
@@ -252,6 +280,8 @@ export function postgresSsl(options?: PostgresSslOptions): SslObject {
   if (pems.length === 0) {
     if (options?.requireVerification) {
       config = { rejectUnauthorized: true }; // pragma: allowlist secret
+    } else if (isProductionApp()) {
+      throw new Error(POSTGRES_SSL_MISSING_BUNDLE_ERROR);
     } else {
       logOnce('fallback');
       config = { rejectUnauthorized: false }; // pragma: allowlist secret
@@ -346,6 +376,75 @@ function sslFlagDisablesTls(parsed: ParsedUrl): boolean {
   return typeof ssl === 'string' && ssl.toLowerCase() === 'false'; // pragma: allowlist secret
 }
 
+function textField(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+}
+
+/** Identity of a connection without its password, so health and the pool share one TLS snapshot. */
+function connectionIdentity(connectionString: string): string {
+  try {
+    const parsed = parseConnectionString(connectionString);
+    const files = tlsFilePaths(connectionString);
+    const mode = typeof parsed.sslmode === 'string' ? parsed.sslmode : '';
+    return [
+      textField(parsed.host),
+      textField(parsed.port),
+      textField(parsed.database),
+      textField(parsed.user),
+      mode,
+      files?.sslrootcert ?? '',
+      files?.sslcert ?? '',
+      files?.sslkey ?? '',
+    ].join('\0');
+  } catch {
+    return '';
+  }
+}
+
+function rememberedSsl(connectionString: string): unknown {
+  const id = connectionIdentity(connectionString);
+  if (!id || !liveSsl.has(id)) return undefined;
+  return liveSsl.get(id);
+}
+
+function rememberSsl(connectionString: string, ssl: unknown): void {
+  const id = connectionIdentity(connectionString);
+  if (!id || liveSsl.has(id)) return;
+  liveSsl.set(id, ssl);
+}
+
+function connectionTlsIntent(connectionString: string): 'off' | 'verify' | 'default' {
+  let parsed: ParsedUrl;
+  try {
+    parsed = parseConnectionString(connectionString);
+  } catch {
+    return 'default';
+  }
+  const files = tlsFilePaths(connectionString);
+  const mode = typeof parsed.sslmode === 'string' ? parsed.sslmode : '';
+  const tlsParamReplacesFlag = mode !== '' || Boolean(files && (files.sslcert || files.sslkey || files.sslrootcert));
+  if (parsed.ssl === false || (!tlsParamReplacesFlag && sslFlagDisablesTls(parsed))) return 'off'; // pragma: allowlist secret
+  const sslOn = parsed.ssl === true || parsed.ssl === 'true' || parsed.ssl === '1'; // pragma: allowlist secret
+  const tlsObjectVerifies = Boolean(parsed.ssl)
+    && typeof parsed.ssl === 'object'
+    && parsed.ssl.rejectUnauthorized !== false; // pragma: allowlist secret
+  const askedToVerify = mode === 'verify-full'
+    || mode === 'require'
+    || mode === 'verify-ca'
+    || mode === 'prefer'
+    || (sslOn && mode !== 'no-verify')
+    || tlsObjectVerifies;
+  return askedToVerify ? 'verify' : 'default';
+}
+
+export function assertBundledCaForProduction(env: NodeJS.ProcessEnv = process.env): void {
+  if (!isProductionApp(env)) return;
+  if (bundledPems().length > 0) return;
+  const needsBundle = configuredDbUrls(env).some((url) => connectionTlsIntent(url) === 'default');
+  if (!needsBundle) return;
+  throw new Error(POSTGRES_SSL_MISSING_BUNDLE_ERROR);
+}
+
 function parseErrorWithoutSecrets(err: unknown, connectionString: string): Error {
   const message = err instanceof Error ? err.message : '';
   if (!message || message.includes(connectionString) || message.includes('postgres://') || message.includes('postgresql://')) {
@@ -364,6 +463,16 @@ export function applyPostgresSsl(config: PoolConfig, options?: PostgresSslOption
     return { ...source, ssl: postgresSsl(options) };
   }
 
+  const cached = rememberedSsl(connectionString);
+  if (cached !== undefined) {
+    try {
+      const parsed = parseConnectionString(connectionString);
+      return { ...fieldsFromParsed(parsed), ...source, ssl: cached as PoolConfig['ssl'] };
+    } catch (err) {
+      throw parseErrorWithoutSecrets(err, connectionString);
+    }
+  }
+
   const files = tlsFilePaths(connectionString);
   if (files && (files.sslcert || files.sslkey || files.sslrootcert)) {
     assertTlsFilesReadable(files);
@@ -376,24 +485,14 @@ export function applyPostgresSsl(config: PoolConfig, options?: PostgresSslOption
     throw parseErrorWithoutSecrets(err, connectionString);
   }
 
-  const mode = typeof parsed.sslmode === 'string' ? parsed.sslmode : '';
   const fromUrl = fieldsFromParsed(parsed);
-  const tlsParamReplacesFlag = mode !== '' || Boolean(files && (files.sslcert || files.sslkey || files.sslrootcert));
-  if (parsed.ssl === false || (!tlsParamReplacesFlag && sslFlagDisablesTls(parsed))) { // pragma: allowlist secret
+  const intent = connectionTlsIntent(connectionString);
+  if (intent === 'off') {
+    rememberSsl(connectionString, false); // pragma: allowlist secret
     return { ...fromUrl, ...source, ssl: false }; // pragma: allowlist secret
   }
 
-  const sslOn = parsed.ssl === true || parsed.ssl === 'true' || parsed.ssl === '1'; // pragma: allowlist secret
-  const tlsObjectVerifies = Boolean(parsed.ssl)
-    && typeof parsed.ssl === 'object'
-    && parsed.ssl.rejectUnauthorized !== false; // pragma: allowlist secret
-  const askedToVerify = mode === 'verify-full'
-    || mode === 'require'
-    || mode === 'verify-ca'
-    || mode === 'prefer'
-    || (sslOn && mode !== 'no-verify')
-    || tlsObjectVerifies;
-  const sslOptions = askedToVerify ? { ...options, requireVerification: true } : options; // pragma: allowlist secret
+  const sslOptions = intent === 'verify' ? { ...options, requireVerification: true } : options; // pragma: allowlist secret
   let ssl = withUrlClientCredentials(postgresSsl(sslOptions), files);
   if (
     parsed.ssl
@@ -402,6 +501,7 @@ export function applyPostgresSsl(config: PoolConfig, options?: PostgresSslOption
   ) {
     ssl = { ...ssl, checkServerIdentity: parsed.ssl.checkServerIdentity };
   }
+  rememberSsl(connectionString, ssl);
   return { ...fromUrl, ...source, ssl };
 }
 
@@ -413,22 +513,19 @@ export function poolOptions(connectionString: string, extra: PoolConfig = {}, en
 }
 
 /**
- * Production and staging health checks fail when the pool would skip
- * certificate verification or turn TLS off. Development does not, because
- * local Postgres has no TLS.
+ * Production and staging health checks report the TLS options already
+ * captured for the configured connections. They do not re-read the CA
+ * files. Development does not fail, because local Postgres has no TLS.
  */
 export function healthTlsBlock(): PostgresTlsHealth | null {
   if ((process.env.APP_ENV ?? 'development') === 'development') return null;
-  const urls = [
-    process.env.PLATFORM_DB_POOL_URL,
-    process.env.DATABASE_URL_PRIVILEGED,
-    process.env.WORKER_LEADER_DB_URL,
-    process.env.SUPABASE_DATABASE_URL,
-  ].filter((url): url is string => typeof url === 'string' && url !== '');
+  const urls = configuredDbUrls(process.env);
   if (urls.length === 0) return null;
   for (const url of urls) {
     try {
-      const health = postgresTlsHealth(applyPostgresSsl({ connectionString: url }).ssl);
+      const cached = rememberedSsl(url);
+      const ssl = cached !== undefined ? cached : applyPostgresSsl({ connectionString: url }).ssl;
+      const health = postgresTlsHealth(ssl);
       if (health.status !== 'verified') return health;
     } catch (err) {
       const message = err instanceof Error ? err.message : POSTGRES_TLS_INSPECT_ERROR;
@@ -456,8 +553,13 @@ export function urlDisablesTls(connectionString: string): boolean {
 
 export function resetPostgresSslStateForTests(): void {
   sslConfigCache.clear();
+  liveSsl.clear();
   loggedFallback = false; // pragma: allowlist secret
   loggedOverride = false; // pragma: allowlist secret
 }
 
-postgresSsl();
+if (isProductionApp() && bundledPems().length === 0) {
+  assertBundledCaForProduction();
+} else {
+  postgresSsl();
+}

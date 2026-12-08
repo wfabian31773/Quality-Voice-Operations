@@ -7,6 +7,7 @@
  * failed (or the job name is unknown), so Render marks the run failed.
  */
 import { closePlatformPool } from '../../platform/db';
+import { assertBundledCaForProduction } from '../../platform/db/postgres-ssl';
 import { createLogger } from '../../platform/core/logger';
 import { validateEnvironment } from '../../scripts/validate-env';
 import { resolveProcessRole, isRenderRuntime, scrubReplitFallbacks } from '../../platform/runtime/processRole';
@@ -30,6 +31,8 @@ async function main(): Promise<number> {
     logger.error('Environment validation failed', { missing: env.missing });
     return 1;
   }
+
+  assertBundledCaForProduction();
 
   const result = await runJob(job, JOBS[job]());
   return result.ok ? 0 : 1;

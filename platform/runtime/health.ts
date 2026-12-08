@@ -11,8 +11,9 @@
  *             process is not draining. Otherwise 503 with reason codes
  *             (never values).
  *
- * `/health` also returns 503 when production Postgres TLS is not verified.
- * `/healthz` stays a liveness probe so a missing CA does not restart the process.
+ * `/health` reports the TLS state already captured on the pools. Production
+ * refuses to start when the CA bundle cannot be read, unless the URL asks
+ * for verification. `/healthz` stays a liveness probe.
  */
 import { Router } from 'express';
 import { healthTlsBlock } from '../db/postgres-ssl';

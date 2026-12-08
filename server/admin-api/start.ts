@@ -1,6 +1,7 @@
 import * as http from 'http';
 import app, { voiceGatewayProxy } from './app';
 import { closePlatformPool } from '../../platform/db';
+import { assertBundledCaForProduction } from '../../platform/db/postgres-ssl';
 import { createLogger } from '../../platform/core/logger';
 import { logError } from '../../platform/core/observability';
 import { validateBillingConfig } from '../../platform/billing/stripe/plans';
@@ -52,6 +53,8 @@ if (!envResult.passed && !isProd) {
 // anything is missing in production we throw so the process exits with a
 // clear error message instead of starting in a half-configured state.
 assertProductionSecrets();
+
+assertBundledCaForProduction();
 
 const server = http.createServer(app);
 

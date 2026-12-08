@@ -11,7 +11,9 @@ import { Client } from 'pg';
 import {
   POSTGRES_SSL_FALLBACK_ERROR,
   POSTGRES_TLS_OFF,
+  POSTGRES_SSL_MISSING_BUNDLE_ERROR,
   applyPostgresSsl,
+  assertBundledCaForProduction,
   healthTlsBlock,
   postgresCaSearchPaths,
   postgresSsl,
@@ -391,6 +393,164 @@ describe('healthTlsBlock', () => {
     expect(block?.status).toBe('unverified');
     expect(block?.error).toBe(POSTGRES_SSL_FALLBACK_ERROR);
     expect(block?.error).not.toMatch(/postgres:\/\//);
+  });
+
+  it('reports the TLS state already captured when the CA file later becomes readable', () => {
+    const savedPrivileged = process.env.DATABASE_URL_PRIVILEGED;
+    const savedLeader = process.env.WORKER_LEADER_DB_URL;
+    const savedSchedule = process.env.SUPABASE_DATABASE_URL;
+    process.env.APP_ENV = 'production';
+    const url = 'postgres://user:fixture@127.0.0.1:1/db';
+    process.env.PLATFORM_DB_POOL_URL = url;
+    process.env.DATABASE_URL_PRIVILEGED = '';
+    process.env.WORKER_LEADER_DB_URL = '';
+    process.env.SUPABASE_DATABASE_URL = '';
+    resetPostgresSslStateForTests();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw new Error('ENOENT');
+    });
+    const opened = applyPostgresSsl({ connectionString: url });
+    expect(opened.ssl).toEqual({ rejectUnauthorized: false }); // pragma: allowlist secret
+    vi.restoreAllMocks();
+    const block = healthTlsBlock();
+    expect(block?.status).toBe('unverified');
+    expect(block?.verification).toBe('off');
+    if (savedPrivileged === undefined) delete process.env.DATABASE_URL_PRIVILEGED;
+    else process.env.DATABASE_URL_PRIVILEGED = savedPrivileged;
+    if (savedLeader === undefined) delete process.env.WORKER_LEADER_DB_URL;
+    else process.env.WORKER_LEADER_DB_URL = savedLeader;
+    if (savedSchedule === undefined) delete process.env.SUPABASE_DATABASE_URL;
+    else process.env.SUPABASE_DATABASE_URL = savedSchedule;
+  });
+
+  it('does not rebuild a captured verified pool from a later missing CA file', () => {
+    const savedPrivileged = process.env.DATABASE_URL_PRIVILEGED;
+    const savedLeader = process.env.WORKER_LEADER_DB_URL;
+    const savedSchedule = process.env.SUPABASE_DATABASE_URL;
+    process.env.APP_ENV = 'production';
+    const url = 'postgres://user:fixture@127.0.0.1:1/db';
+    process.env.PLATFORM_DB_POOL_URL = url;
+    process.env.DATABASE_URL_PRIVILEGED = '';
+    process.env.WORKER_LEADER_DB_URL = '';
+    process.env.SUPABASE_DATABASE_URL = '';
+    resetPostgresSslStateForTests();
+    const opened = applyPostgresSsl({ connectionString: url });
+    if (!opened.ssl || typeof opened.ssl !== 'object') throw new Error('expected ssl');
+    expect(opened.ssl.rejectUnauthorized).toBe(true); // pragma: allowlist secret
+    vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw new Error('ENOENT');
+    });
+    expect(healthTlsBlock()).toBeNull();
+    const again = applyPostgresSsl({ connectionString: url });
+    if (!again.ssl || typeof again.ssl !== 'object') throw new Error('expected ssl');
+    expect(again.ssl.ca).toBeDefined();
+    expect(again.ssl.rejectUnauthorized).toBe(true); // pragma: allowlist secret
+    if (savedPrivileged === undefined) delete process.env.DATABASE_URL_PRIVILEGED;
+    else process.env.DATABASE_URL_PRIVILEGED = savedPrivileged;
+    if (savedLeader === undefined) delete process.env.WORKER_LEADER_DB_URL;
+    else process.env.WORKER_LEADER_DB_URL = savedLeader;
+    if (savedSchedule === undefined) delete process.env.SUPABASE_DATABASE_URL;
+    else process.env.SUPABASE_DATABASE_URL = savedSchedule;
+  });
+});
+
+describe('production CA bundle', () => {
+  const keys = [
+    'VITEST',
+    'NODE_ENV',
+    'APP_ENV',
+    'PLATFORM_DB_POOL_URL',
+    'DATABASE_URL_PRIVILEGED',
+    'WORKER_LEADER_DB_URL',
+    'SUPABASE_DATABASE_URL',
+  ] as const;
+
+  function withHostedEnv(appEnv: string, url: string, run: () => void): void {
+    const saved = new Map<string, string | undefined>();
+    for (const key of keys) saved.set(key, process.env[key]);
+    try {
+      process.env.VITEST = '';
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = appEnv;
+      process.env.PLATFORM_DB_POOL_URL = url;
+      process.env.DATABASE_URL_PRIVILEGED = '';
+      process.env.WORKER_LEADER_DB_URL = '';
+      process.env.SUPABASE_DATABASE_URL = '';
+      resetPostgresSslStateForTests();
+      run();
+    } finally {
+      for (const key of keys) {
+        const value = saved.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      resetPostgresSslStateForTests();
+      vi.restoreAllMocks();
+    }
+  }
+
+  it('refuses to connect and refuses to start when the bundle cannot be read', () => {
+    for (const appEnv of ['production', 'staging']) {
+      withHostedEnv(appEnv, 'postgres://user:fixture@127.0.0.1:1/db', () => {
+        vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+          throw new Error('ENOENT');
+        });
+        let constructed = 0;
+        try {
+          applyPostgresSsl({ connectionString: 'postgres://user:fixture@127.0.0.1:1/db' });
+          constructed += 1;
+        } catch (err) {
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).message).toBe(POSTGRES_SSL_MISSING_BUNDLE_ERROR);
+          expect((err as Error).message).not.toMatch(/postgres:\/\//);
+          expect((err as Error).message).not.toMatch(/patient/i);
+        }
+        expect(constructed).toBe(0);
+        expect(() => assertBundledCaForProduction()).toThrow(POSTGRES_SSL_MISSING_BUNDLE_ERROR);
+        const block = healthTlsBlock();
+        expect(block?.status).toBe('unverified');
+        expect(block?.error).toBe(POSTGRES_SSL_MISSING_BUNDLE_ERROR);
+      });
+    }
+  });
+
+  it('refuses to start when the bundle is not a certificate', () => {
+    withHostedEnv('production', 'postgres://user:fixture@127.0.0.1:1/db', () => {
+      vi.spyOn(fs, 'readFileSync').mockImplementation(() => Buffer.from('not-a-certificate\n'));
+      expect(() => assertBundledCaForProduction()).toThrow(POSTGRES_SSL_MISSING_BUNDLE_ERROR);
+      expect(() => applyPostgresSsl({ connectionString: 'postgres://user:fixture@127.0.0.1:1/db' })).toThrow(
+        POSTGRES_SSL_MISSING_BUNDLE_ERROR,
+      );
+    });
+  });
+
+  it('keeps verification on when the URL asks for it and the bundle cannot be read', () => {
+    for (const mode of ['verify-full', 'require', 'verify-ca', 'prefer']) {
+      withHostedEnv('production', `postgres://user:fixture@127.0.0.1:1/db?sslmode=${mode}`, () => {
+        vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+          throw new Error('ENOENT');
+        });
+        expect(() => assertBundledCaForProduction()).not.toThrow();
+        const config = applyPostgresSsl({
+          connectionString: `postgres://user:fixture@127.0.0.1:1/db?sslmode=${mode}`,
+        });
+        expect(config.ssl).toEqual({ rejectUnauthorized: true }); // pragma: allowlist secret
+      });
+    }
+  });
+
+  it('does not require the bundle when the URL turns TLS off', () => {
+    withHostedEnv('production', 'postgres://user:fixture@127.0.0.1:1/db?sslmode=disable', () => {
+      vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+        throw new Error('ENOENT');
+      });
+      expect(() => assertBundledCaForProduction()).not.toThrow();
+      const config = applyPostgresSsl({
+        connectionString: 'postgres://user:fixture@127.0.0.1:1/db?sslmode=disable',
+      });
+      expect(config.ssl).toBe(false); // pragma: allowlist secret
+    });
   });
 });
 
