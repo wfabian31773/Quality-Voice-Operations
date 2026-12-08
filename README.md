@@ -170,3 +170,5 @@ platform/       # Core platform modules
 migrations/     # SQL migration files (001-120; 120 = qvo_app NOBYPASSRLS role)
 scripts/        # Migration runner, seed scripts
 ```
+
+<!-- Control run only. No product change. -->
