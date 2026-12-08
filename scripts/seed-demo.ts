@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { poolOptions } from '../platform/db/postgres-ssl';
 
 const DEMO_TENANT_ID = 'demo';
 const DEMO_TENANT_SLUG = 'demo';
@@ -423,11 +424,7 @@ async function main() {
 
   console.log(`[SEED] Environment: ${env}`);
 
-  const pool = new pg.Pool({
-    connectionString: url,
-    max: 3,
-    ...(env !== 'development' ? { ssl: { rejectUnauthorized: false } } : {}),
-  });
+  const pool = new pg.Pool(poolOptions(url, { max: 3 }, env));
 
   const client = await pool.connect();
 

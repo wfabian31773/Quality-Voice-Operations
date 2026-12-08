@@ -38,12 +38,17 @@ export interface BookingDetails {
   raw?: Record<string, unknown>;
 }
 
-let tableEnsured = false;
+let tableEnsured = false; // pragma: allowlist secret
+let ensuringTable: Promise<void> | null = null;
 
-async function ensureTable(): Promise<void> {
-  if (tableEnsured) return;
-  const pool = getPrivilegedPool();
-  await pool.query(`
+function ensureTable(): Promise<void> {
+  if (tableEnsured) return Promise.resolve();
+  // Two inbox requests used to run this CREATE at once and deadlock.
+  // One query serves both, so the author list is not the one that gets aborted.
+  if (!ensuringTable) {
+    ensuringTable = (async () => {
+      const pool = getPrivilegedPool();
+      await pool.query(`
     CREATE TABLE IF NOT EXISTS marketing_leads (
       id BIGSERIAL PRIMARY KEY,
       source TEXT NOT NULL,
@@ -79,7 +84,13 @@ async function ensureTable(): Promise<void> {
     CREATE INDEX IF NOT EXISTS marketing_lead_events_lead_id_created_at_idx
       ON marketing_lead_events (lead_id, created_at DESC);
   `);
-  tableEnsured = true;
+      tableEnsured = true; // pragma: allowlist secret
+    })().catch((err: unknown) => {
+      ensuringTable = null;
+      throw err;
+    });
+  }
+  return ensuringTable;
 }
 
 export type LeadEventType = 'created' | 'status_change' | 'note';

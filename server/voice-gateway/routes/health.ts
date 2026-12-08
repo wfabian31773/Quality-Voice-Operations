@@ -1,6 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { timingSafeEqual } from 'crypto';
 import { pingDatabasePools } from '../../../platform/db';
+import { healthTlsBlock, scheduleLookupTlsHealth } from '../../../platform/db/postgres-ssl';
 import { createProbeRouter } from '../../../platform/runtime/health';
 import { resolveProcessRole } from '../../../platform/runtime/processRole';
 import { getBuildInfo } from '../../../platform/runtime/buildInfo';
@@ -40,12 +41,16 @@ router.get('/health', async (_req, res) => {
   try {
     const result = await pingDatabasePools('SELECT 1 AS ok');
     const dbOk = result.rows[0]?.ok === 1;
+    const tlsBlock = healthTlsBlock();
+    const scheduleDbTls = scheduleLookupTlsHealth();
 
-    res.json({
-      status: dbOk ? 'healthy' : 'degraded',
+    res.status(tlsBlock ? 503 : 200).json({
+      status: dbOk && !tlsBlock ? 'healthy' : 'degraded',
       timestamp: new Date().toISOString(),
       version: process.env.npm_package_version ?? '0.1.0',
       db: dbOk ? 'connected' : 'unreachable',
+      ...(tlsBlock ? { dbTls: tlsBlock } : {}),
+      ...(scheduleDbTls ? { scheduleDbTls } : {}),
       activeSessions: sessionManager.getActiveCount(),
       draining: sessionManager.isDraining(),
       commit,

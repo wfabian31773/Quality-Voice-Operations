@@ -167,7 +167,7 @@ Set this as `PLATFORM_DB_POOL_URL`.
 
 ### SSL Configuration
 
-The platform automatically enables SSL with `rejectUnauthorized: false` for non-development environments. No additional SSL configuration is needed.
+Non-development Postgres connections verify the server certificate. The trust store is the bundled Supabase Root 2021 CA (`certs/supabase-prod-ca-2021.crt`, copied to `build/certs/` by the Render build) plus Node's default CA store. Do not turn certificate verification off. Production and staging refuse to start when that file is missing, unreadable, or not a certificate, unless a required connection URL asks for verification. The optional schedule-lookup database does not block startup. In production and staging a URL that turns TLS off is refused before a platform pool, leader lock, or migration client is built. A schedule-lookup setup failure stays on health until restart, so health does not say the connection is verified while lookups are off. Confirm the bundle against a non-production database before relying on it. This does not require a hosting environment variable.
 
 ### Running Migrations
 

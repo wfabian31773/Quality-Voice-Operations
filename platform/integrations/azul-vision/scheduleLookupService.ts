@@ -1,4 +1,5 @@
 import { createLogger } from '../../core/logger';
+import { clearLatchedScheduleTlsRefusal } from '../../db/postgres-ssl';
 
 const logger = createLogger('AZUL_SCHEDULE');
 
@@ -32,20 +33,43 @@ function getSupabaseUrl(): string | null {
 }
 
 let poolInstance: import('pg').Pool | null = null;
+let scheduleTlsRefused = false; // pragma: allowlist secret
+
+export function resetScheduleLookupForTests(): void {
+  poolInstance = null;
+  scheduleTlsRefused = false; // pragma: allowlist secret
+  clearLatchedScheduleTlsRefusal();
+}
 
 async function getPool(): Promise<import('pg').Pool | null> {
   const url = getSupabaseUrl();
-  if (!url) return null;
+  if (!url || scheduleTlsRefused) return null;
 
   if (!poolInstance) {
     const { Pool } = await import('pg');
-    poolInstance = new Pool({
-      connectionString: url,
-      max: 3,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000,
-      ssl: { rejectUnauthorized: false },
-    });
+    const { applyPostgresSsl, assertSchedulePoolMayOpen, latchScheduleTlsRefusal } = await import('../../db/postgres-ssl');
+    try {
+      const config = applyPostgresSsl({
+        connectionString: url,
+        max: 3,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 10_000,
+      });
+      assertSchedulePoolMayOpen(config.ssl);
+      poolInstance = new Pool(config);
+    } catch (err) {
+      scheduleTlsRefused = true; // pragma: allowlist secret
+      const message = err instanceof Error ? err.message : 'Schedule lookup TLS failed';
+      const secret = message.includes('postgres://') || message.includes('postgresql://');
+      latchScheduleTlsRefusal(secret ? 'Schedule lookup TLS failed' : message);
+      logger.error(
+        message.includes('was refused')
+          ? 'Schedule lookup pool was refused'
+          : 'Schedule lookup pool was not opened',
+        { error: secret ? 'Schedule lookup TLS failed' : message },
+      );
+      return null;
+    }
   }
   return poolInstance;
 }
@@ -55,7 +79,9 @@ export async function lookupPatientSchedule(
 ): Promise<string | null> {
   const pool = await getPool();
   if (!pool) {
-    logger.warn('Schedule lookup not configured — SUPABASE_DATABASE_URL missing');
+    if (!getSupabaseUrl()) {
+      logger.warn('Schedule lookup not configured — SUPABASE_DATABASE_URL missing');
+    }
     return null;
   }
 

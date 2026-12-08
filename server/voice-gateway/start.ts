@@ -3,6 +3,7 @@ import app from './app';
 import { attachWebSocket } from './routes/stream';
 import { sessionManager } from './services/sessionManager';
 import { closePlatformPool } from '../../platform/db';
+import { assertBundledCaForProduction } from '../../platform/db/postgres-ssl';
 import { createLogger } from '../../platform/core/logger';
 import { logError } from '../../platform/core/observability';
 import { createTwilioAdapterFromEnv } from './services/twilioAdapter';
@@ -56,6 +57,8 @@ if (twilioAdapter) {
 }
 
 const PORT = resolveVoicePort(ROLE);
+
+assertBundledCaForProduction();
 
 const server = http.createServer(app);
 attachWebSocket(server);

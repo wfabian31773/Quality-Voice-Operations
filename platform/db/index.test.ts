@@ -76,14 +76,28 @@ describe('pool settings (RT-HOLD-LINE part 2: warm connections between call turn
     expect(getPoolConfig('postgresql://qvo_app@localhost:5432/qvo')).toEqual({ connectionString: 'postgresql://qvo_app@localhost:5432/qvo', ...POOL_SETTINGS });
   });
 
-  it('the restricted pool is built with them (TLS outside development)', async () => {
+  it('the restricted pool is built with them (verified TLS outside development)', async () => {
     process.env.APP_ENV = 'production';
     const { POOL_SETTINGS, getPoolConfig } = await import('./index');
-    expect(getPoolConfig('postgresql://qvo_app@db.example.com:6543/postgres')).toEqual({
-      connectionString: 'postgresql://qvo_app@db.example.com:6543/postgres',
+    const { X509Certificate } = await import('node:crypto');
+    const config = getPoolConfig('postgresql://qvo_app@db.example.com:6543/postgres');
+    if (!config || typeof config !== 'object') {
+      throw new Error('expected a pool config object');
+    }
+    expect(config.connectionString).toBeUndefined();
+    expect(config).toMatchObject({
+      host: 'db.example.com',
+      database: 'postgres',
+      user: 'qvo_app',
       ...POOL_SETTINGS,
-      ssl: { rejectUnauthorized: false },
     });
+    const ssl = config.ssl;
+    if (!ssl || typeof ssl !== 'object' || !('ca' in ssl) || !Array.isArray(ssl.ca)) {
+      throw new Error('expected a CA list');
+    }
+    expect(ssl.rejectUnauthorized).toBe(true); // pragma: allowlist secret
+    expect(ssl.ca.some((pem) => new X509Certificate(pem).subject.includes('CN=Supabase Root 2021 CA'))).toBe(true); // pragma: allowlist secret
+    expect(ssl).not.toHaveProperty('ecdhCurve');
     process.env.DATABASE_URL = 'postgresql://qvo_app@127.0.0.1:1/none';
     process.env.APP_ENV = 'development';
     const { getPlatformPool } = await import('./index');
@@ -228,6 +242,34 @@ describe('bindPoolQueriesToTenantScope', () => {
     await runWithRestrictedScope(() => pool.query('SELECT 2'));
     expect(priv.poolQuery).toHaveBeenCalledTimes(1);
     expect(f.poolQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('drizzle pool identity', () => {
+  it('is a pg.Pool so a transaction stays on one connection', async () => {
+    process.env.APP_ENV = 'development';
+    process.env.DATABASE_URL = 'postgresql://qvo_app@127.0.0.1:1/none';
+    const { Pool } = await import('pg');
+    const clients: Array<{ query: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn> }> = [];
+    vi.spyOn(Pool.prototype, 'connect').mockImplementation(async () => {
+      const client = {
+        query: vi.fn(async () => ({ rows: [] })),
+        release: vi.fn(),
+      };
+      clients.push(client);
+      return client as never;
+    });
+    const { getPlatformPool, getPlatformDb } = await import('./index');
+    const { sql } = await import('drizzle-orm');
+    const pool = getPlatformPool();
+    expect(pool).toBeInstanceOf(Pool);
+    expect(pool.constructor.name).toContain('Pool');
+    const db = getPlatformDb();
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select 1`);
+    });
+    expect(clients).toHaveLength(1);
+    expect(clients[0].release).toHaveBeenCalledTimes(1);
   });
 });
 

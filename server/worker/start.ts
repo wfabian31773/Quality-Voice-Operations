@@ -9,6 +9,7 @@
  * a run-once function are never started here; `qvo-nightly` runs them.
  */
 import { closePlatformPool, getPrivilegedPool } from '../../platform/db';
+import { assertBundledCaForProduction } from '../../platform/db/postgres-ssl';
 import { createLogger } from '../../platform/core/logger';
 import { logError } from '../../platform/core/observability';
 import { validateEnvironment } from '../../scripts/validate-env';
@@ -72,7 +73,7 @@ const worker = new SchedulerWorker({
   createElector: (hooks) =>
     new LeaderElector({
       connectionString: lockUrl,
-      ssl: (process.env.APP_ENV ?? 'development') === 'development' ? undefined : { rejectUnauthorized: false },
+      ssl: (process.env.APP_ENV ?? 'development') === 'development' ? undefined : true, // pragma: allowlist secret
       onAcquire: hooks.onAcquire,
       onLose: hooks.onLose,
     }),
@@ -83,6 +84,8 @@ const worker = new SchedulerWorker({
     await closeWithTimeout('DB pool', closePlatformPool);
   },
 });
+
+assertBundledCaForProduction();
 
 worker.start().catch((err) => {
   logger.error('Worker failed to start', { error: String(err) });

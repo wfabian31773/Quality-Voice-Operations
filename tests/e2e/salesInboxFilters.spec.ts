@@ -276,7 +276,16 @@ async function run(): Promise<void> {
     console.log('[e2e] actedOnBy filter wired correctly');
 
     // 3. Verify the autocomplete <datalist> was populated from the
-    //    /platform/marketing-lead-authors endpoint.
+    //    /platform/marketing-lead-authors endpoint. That request starts with
+    //    the page and can still be in flight when the lead filter returns.
+    await page.waitForFunction(
+      (expected) =>
+        Array.from(document.querySelectorAll('#lead-acted-on-by-options option')).some(
+          (node) => (node as HTMLOptionElement).value === expected,
+        ),
+      author,
+      { timeout: 10_000 },
+    );
     const datalistValues = await page
       .locator('#lead-acted-on-by-options option')
       .evaluateAll((opts) => (opts as HTMLOptionElement[]).map((o) => o.value));

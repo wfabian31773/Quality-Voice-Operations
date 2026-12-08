@@ -13,6 +13,7 @@
  */
 import { Client, type ClientConfig } from 'pg';
 import { createLogger } from '../core/logger';
+import { applyPostgresSsl } from '../db/postgres-ssl';
 
 const logger = createLogger('LEADER_LOCK');
 
@@ -108,12 +109,14 @@ export class LeaderElector {
   }
 
   private makeClient(): LeaderLockClient {
-    const config: ClientConfig = {
+    const base: ClientConfig = {
       connectionString: this.opts.connectionString,
       application_name: 'qvo-worker-leader',
       keepAlive: true,
-      ...(this.opts.ssl !== undefined ? { ssl: this.opts.ssl } : {}),
     };
+    // ssl set means verify. applyPostgresSsl drops connectionString so a URL
+    // sslmode cannot replace the bundled CA. Development leaves ssl unset.
+    const config = this.opts.ssl !== undefined ? applyPostgresSsl(base) : base;
     return this.opts.clientFactory ? this.opts.clientFactory(config) : (new Client(config) as unknown as LeaderLockClient);
   }
 

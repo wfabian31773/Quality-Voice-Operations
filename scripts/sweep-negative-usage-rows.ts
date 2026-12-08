@@ -40,6 +40,7 @@
  */
 
 import { Pool, type PoolClient } from 'pg';
+import { poolOptions } from '../platform/db/postgres-ssl';
 
 /**
  * Path to the manual rebalance runbook. Appendix B of this doc covers the
@@ -304,7 +305,6 @@ async function main(): Promise<void> {
 
   const env = process.env.APP_ENV ?? 'development';
   let url: string;
-  let sslConfig: { rejectUnauthorized: boolean } | false = false;
 
   if (env === 'development') {
     url = process.env.DATABASE_URL_PRIVILEGED ?? process.env.DATABASE_URL ?? '';
@@ -322,7 +322,6 @@ async function main(): Promise<void> {
     if (!process.env.DATABASE_URL_PRIVILEGED) {
       console.warn('[SWEEP] DATABASE_URL_PRIVILEGED is not set — using PLATFORM_DB_POOL_URL.');
     }
-    sslConfig = { rejectUnauthorized: false };
   }
 
   console.log(
@@ -330,11 +329,7 @@ async function main(): Promise<void> {
       (tenantFilter ? ` tenant=${tenantFilter}` : ''),
   );
 
-  const pool = new Pool({
-    connectionString: url,
-    max: 2,
-    ...(sslConfig ? { ssl: sslConfig } : {}),
-  });
+  const pool = new Pool(poolOptions(url, { max: 2 }, env));
 
   const client = await pool.connect();
   try {

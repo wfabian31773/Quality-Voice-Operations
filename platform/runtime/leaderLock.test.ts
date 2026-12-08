@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../core/logger', () => ({
@@ -216,6 +217,31 @@ describe('LeaderElector', () => {
     expect(onAcquire).toHaveBeenCalledTimes(2);
     expect(clients).toHaveLength(2);
     await e.stop();
+  });
+});
+
+describe('leader TLS', () => {
+  it('verifies the server certificate when ssl is set', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const { e } = elector({
+      connectionString: 'postgres://user:fixture@db.example.com:5432/db?sslmode=require',
+      ssl: true, // pragma: allowlist secret
+      clientFactory: (config) => {
+        seen.push(config as unknown as Record<string, unknown>);
+        return new FakeClient();
+      },
+    });
+    try {
+      await e.start();
+      expect(seen).toHaveLength(1);
+      expect(seen[0].connectionString).toBeUndefined();
+      const ssl = seen[0].ssl as { rejectUnauthorized?: boolean; ca?: string[]; ecdhCurve?: string };
+      expect(ssl.rejectUnauthorized).toBe(true); // pragma: allowlist secret
+      expect(ssl.ca?.some((pem) => new X509Certificate(pem).subject.includes('CN=Supabase Root 2021 CA'))).toBe(true); // pragma: allowlist secret
+      expect(ssl.ecdhCurve).toBeUndefined();
+    } finally {
+      await e.stop();
+    }
   });
 });
 

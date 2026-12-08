@@ -9,6 +9,7 @@
  *   PLATFORM_DB_POOL_URL=... npx tsx scripts/seed-qvo-demo-agents.ts
  */
 import { Pool } from 'pg';
+import { applyPostgresSsl } from '../platform/db/postgres-ssl';
 
 // Privileged (postgres) when set: seeding writes RLS tables without a tenant context.
 const url = process.env.DATABASE_URL_PRIVILEGED || process.env.PLATFORM_DB_POOL_URL;
@@ -173,7 +174,7 @@ const AGENTS: DemoAgent[] = [
 ];
 
 async function main() {
-  const pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false } });
+  const pool = new Pool(applyPostgresSsl({ connectionString: url }));
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
