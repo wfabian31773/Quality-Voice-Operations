@@ -67,6 +67,9 @@ export const POSTGRES_SSL_OVERRIDE_WARNING =
 export const POSTGRES_TLS_OFF =
   '[PLATFORM DB] Postgres TLS is off for this connection.';
 
+export const POSTGRES_TLS_OFF_REFUSED =
+  '[PLATFORM DB] ERROR: Postgres TLS is off for this connection. The pool was refused.';
+
 export const POSTGRES_TLS_FILE_ERROR =
   '[PLATFORM DB] ERROR: A Postgres TLS file named by the connection could not be read. The connection was not opened without it.';
 
@@ -496,6 +499,9 @@ export function applyPostgresSsl(config: PoolConfig, options?: PostgresSslOption
 
   const cached = rememberedSsl(connectionString);
   if (cached !== undefined) {
+    if (isProductionApp() && cached === false) { // pragma: allowlist secret
+      throw new Error(POSTGRES_TLS_OFF_REFUSED);
+    }
     try {
       const parsed = parseConnectionString(connectionString);
       return { ...fieldsFromParsed(parsed), ...source, ssl: cached as PoolConfig['ssl'] };
@@ -519,6 +525,7 @@ export function applyPostgresSsl(config: PoolConfig, options?: PostgresSslOption
   const fromUrl = fieldsFromParsed(parsed);
   const intent = connectionTlsIntent(connectionString);
   if (intent === 'off') {
+    if (isProductionApp()) throw new Error(POSTGRES_TLS_OFF_REFUSED);
     rememberSsl(connectionString, false); // pragma: allowlist secret
     return { ...fromUrl, ...source, ssl: false }; // pragma: allowlist secret
   }
@@ -562,6 +569,9 @@ export function healthTlsBlock(): PostgresTlsHealth | null {
       if (health.status !== 'verified') return health;
     } catch (err) {
       const message = err instanceof Error ? err.message : POSTGRES_TLS_INSPECT_ERROR;
+      if (message === POSTGRES_TLS_OFF_REFUSED) {
+        return { status: 'off', verification: 'off', error: message };
+      }
       return {
         status: 'unverified',
         verification: 'off',
@@ -599,10 +609,21 @@ function logScheduleTls(error: string): void {
   if (error !== POSTGRES_SCHEDULE_TLS_ERROR) console.error(error);
 }
 
+let latchedScheduleRefusal: string | null = null;
+
+/** Remember a schedule-lookup setup failure until process restart. Health reads this latch. */
+export function latchScheduleTlsRefusal(error: string): void {
+  if (!latchedScheduleRefusal) latchedScheduleRefusal = error;
+}
+
+export function clearLatchedScheduleTlsRefusal(): void {
+  latchedScheduleRefusal = null;
+}
+
 /** Production refuses a schedule URL whose TLS result is off. The pool is not opened. */
 export function assertSchedulePoolMayOpen(ssl: unknown): void {
   if (isProductionApp() && ssl === false) { // pragma: allowlist secret
-    throw new Error(POSTGRES_SCHEDULE_TLS_REFUSED);
+    throw new Error(POSTGRES_TLS_OFF_REFUSED);
   }
 }
 
@@ -613,6 +634,11 @@ export function assertSchedulePoolMayOpen(ssl: unknown): void {
  */
 export function scheduleLookupTlsHealth(): PostgresTlsHealth | null {
   if ((process.env.APP_ENV ?? 'development') === 'development') return null;
+  if (latchedScheduleRefusal) {
+    const error = latchedScheduleRefusal;
+    const off = error === POSTGRES_TLS_OFF_REFUSED || error === POSTGRES_SCHEDULE_TLS_REFUSED;
+    return { status: off ? 'off' : 'unverified', verification: 'off', error };
+  }
   const url = scheduleLookupDbUrl(process.env);
   if (!url) return null;
   try {
@@ -626,7 +652,7 @@ export function scheduleLookupTlsHealth(): PostgresTlsHealth | null {
   } catch (err) {
     const error = scrubTlsError(err);
     logScheduleTls(error);
-    if (error === POSTGRES_SCHEDULE_TLS_REFUSED) {
+    if (error === POSTGRES_SCHEDULE_TLS_REFUSED || error === POSTGRES_TLS_OFF_REFUSED) {
       return { status: 'off', verification: 'off', error };
     }
     return { status: 'unverified', verification: 'off', error };
@@ -639,6 +665,7 @@ export function resetPostgresSslStateForTests(): void {
   loggedFallback = false; // pragma: allowlist secret
   loggedOverride = false; // pragma: allowlist secret
   loggedScheduleTls = false; // pragma: allowlist secret
+  latchedScheduleRefusal = null;
 }
 
 if (isProductionApp() && bundledPems().length === 0) {

@@ -8,11 +8,14 @@ import tls from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { Client } from 'pg';
+import { getPoolConfig } from './index';
 import {
   POSTGRES_SSL_FALLBACK_ERROR,
   POSTGRES_TLS_OFF,
   POSTGRES_SSL_MISSING_BUNDLE_ERROR,
+  POSTGRES_TLS_OFF_REFUSED,
   applyPostgresSsl,
+  poolOptions,
   assertBundledCaForProduction,
   healthTlsBlock,
   postgresCaSearchPaths,
@@ -568,19 +571,31 @@ describe('production CA bundle', () => {
     });
   });
 
-  it('does not require the bundle when the URL turns TLS off', () => {
-    withHostedEnv('production', 'postgres://user:fixture@127.0.0.1:1/db?sslmode=disable', () => {
-      vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
-        throw new Error('ENOENT');
-      });
-      expect(() => assertBundledCaForProduction()).not.toThrow();
-      const config = applyPostgresSsl({
-        connectionString: 'postgres://user:fixture@127.0.0.1:1/db?sslmode=disable',
-      });
-      expect(config.ssl).toBe(false); // pragma: allowlist secret
-    });
+  it('refuses to build a production client when the URL turns TLS off', () => {
+    for (const appEnv of ['production', 'staging']) {
+      for (const query of ['sslmode=disable', 'ssl=0']) {
+        const url = `postgres://user:fixture@127.0.0.1:1/db?${query}`;
+        withHostedEnv(appEnv, url, () => {
+          vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+            throw new Error('ENOENT');
+          });
+          expect(() => assertBundledCaForProduction()).not.toThrow();
+          expect(() => applyPostgresSsl({ connectionString: url })).toThrow(POSTGRES_TLS_OFF_REFUSED);
+          expect(() => poolOptions(url, { max: 3 }, appEnv)).toThrow(POSTGRES_TLS_OFF_REFUSED);
+          expect(() => getPoolConfig(url)).toThrow(POSTGRES_TLS_OFF_REFUSED);
+          const block = healthTlsBlock();
+          expect(block?.status).toBe('off');
+          expect(block?.error).toBe(POSTGRES_TLS_OFF_REFUSED);
+          expect(block?.error).not.toMatch(/postgres:\/\//);
+        });
+      }
+    }
+    const dev = poolOptions('postgres://user:fixture@127.0.0.1:1/db?sslmode=disable', {}, 'development');
+    expect(dev.connectionString).toContain('sslmode=disable');
+    expect(dev.ssl).toBeUndefined();
   });
 });
+
 
 function authOk(): Buffer {
   const buf = Buffer.alloc(9);

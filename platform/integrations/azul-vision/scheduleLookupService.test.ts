@@ -45,7 +45,7 @@ describe('schedule lookup TLS', () => {
       const {
         scheduleLookupTlsHealth,
         resetPostgresSslStateForTests,
-        POSTGRES_SCHEDULE_TLS_REFUSED,
+        POSTGRES_TLS_OFF_REFUSED,
       } = await import('../../db/postgres-ssl');
       for (const query of ['sslmode=disable', 'ssl=0']) {
         process.env.SUPABASE_DATABASE_URL = `postgres://user:fixture@127.0.0.1:1/schedule?${query}`;
@@ -57,12 +57,47 @@ describe('schedule lookup TLS', () => {
         expect(openedPools.count).toBe(before);
         const health = scheduleLookupTlsHealth();
         expect(health?.status).toBe('off');
-        expect(health?.error).toBe(POSTGRES_SCHEDULE_TLS_REFUSED);
+        expect(health?.error).toBe(POSTGRES_TLS_OFF_REFUSED);
         const logged = JSON.stringify(error.mock.calls);
         expect(logged).toMatch(/refused/);
         expect(logged).not.toMatch(/postgres:\/\//);
         expect(logged).not.toMatch(/patient/i);
       }
+    } finally {
+      const { resetPostgresSslStateForTests } = await import('../../db/postgres-ssl');
+      resetPostgresSslStateForTests();
+      resetScheduleLookupForTests();
+      if (saved.VITEST === undefined) delete process.env.VITEST;
+      else process.env.VITEST = saved.VITEST;
+      if (saved.NODE_ENV === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = saved.NODE_ENV;
+      if (saved.APP_ENV === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = saved.APP_ENV;
+    }
+  });
+
+  it('health keeps a latched schedule refusal after the URL would verify', async () => {
+    const saved = {
+      VITEST: process.env.VITEST,
+      NODE_ENV: process.env.NODE_ENV,
+      APP_ENV: process.env.APP_ENV,
+    };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      process.env.VITEST = '';
+      process.env.NODE_ENV = 'production';
+      process.env.APP_ENV = 'production';
+      process.env.SUPABASE_DATABASE_URL = 'postgres://user:fixture@127.0.0.1:1/schedule?sslrootcert=/tmp/qvo-missing-schedule-ca.crt';
+      const { scheduleLookupTlsHealth } = await import('../../db/postgres-ssl');
+      const before = openedPools.count;
+      await expect(lookupPatientSchedule({})).resolves.toBeNull();
+      process.env.SUPABASE_DATABASE_URL = 'postgres://user:fixture@127.0.0.1:1/schedule';
+      const health = scheduleLookupTlsHealth();
+      expect(health).not.toBeNull();
+      expect(health?.status).not.toBe('verified');
+      expect(health?.error).not.toMatch(/postgres:\/\//);
+      await expect(lookupPatientSchedule({})).resolves.toBeNull();
+      expect(openedPools.count).toBe(before);
     } finally {
       const { resetPostgresSslStateForTests } = await import('../../db/postgres-ssl');
       resetPostgresSslStateForTests();

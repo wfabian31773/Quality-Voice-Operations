@@ -1,4 +1,5 @@
 import { createLogger } from '../../core/logger';
+import { clearLatchedScheduleTlsRefusal } from '../../db/postgres-ssl';
 
 const logger = createLogger('AZUL_SCHEDULE');
 
@@ -37,6 +38,7 @@ let scheduleTlsRefused = false; // pragma: allowlist secret
 export function resetScheduleLookupForTests(): void {
   poolInstance = null;
   scheduleTlsRefused = false; // pragma: allowlist secret
+  clearLatchedScheduleTlsRefusal();
 }
 
 async function getPool(): Promise<import('pg').Pool | null> {
@@ -45,7 +47,7 @@ async function getPool(): Promise<import('pg').Pool | null> {
 
   if (!poolInstance) {
     const { Pool } = await import('pg');
-    const { applyPostgresSsl, assertSchedulePoolMayOpen } = await import('../../db/postgres-ssl');
+    const { applyPostgresSsl, assertSchedulePoolMayOpen, latchScheduleTlsRefusal } = await import('../../db/postgres-ssl');
     try {
       const config = applyPostgresSsl({
         connectionString: url,
@@ -59,6 +61,7 @@ async function getPool(): Promise<import('pg').Pool | null> {
       scheduleTlsRefused = true; // pragma: allowlist secret
       const message = err instanceof Error ? err.message : 'Schedule lookup TLS failed';
       const secret = message.includes('postgres://') || message.includes('postgresql://');
+      latchScheduleTlsRefusal(secret ? 'Schedule lookup TLS failed' : message);
       logger.error(
         message.includes('was refused')
           ? 'Schedule lookup pool was refused'
